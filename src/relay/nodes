@@ -10,10 +10,6 @@ def _start(inputs: dict) -> dict:
     return {"data": inputs.get("data", {})}
 
 
-def _end(inputs: dict) -> dict:
-    return {"result": inputs.get("result")}
-
-
 def _constant(inputs: dict) -> dict:
     return {"value": inputs.get("value")}
 
@@ -138,15 +134,12 @@ def _log(inputs: dict) -> dict:
 BUILTIN_NODES: list[NodeDefination] = [
     NodeDefination(
         type="start",
-        input_ports=[Port(name="data", type="any")],
+        input_ports=[
+            Port(name="data", type="any"),
+            Port(name="params", type="list", required=True, default_value=[]),
+        ],
         output_ports=[Port(name="data", type="any")],
         fn=_start,
-    ),
-    NodeDefination(
-        type="end",
-        input_ports=[Port(name="result", type="any")],
-        output_ports=[Port(name="result", type="any")],
-        fn=_end,
     ),
     NodeDefination(
         type="constant",
