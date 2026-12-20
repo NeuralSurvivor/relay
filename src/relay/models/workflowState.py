@@ -9,12 +9,13 @@ class PortState(BaseModel):
     id: str
     type: str
     value: Any
-    fromEdge: bool = False
 
 
 class NodeState(BaseModel):
     id: str
-    statues: NodeStatus = NodeStatus.PENDING
+    type: str
+    status: NodeStatus = NodeStatus.PENDING
+    error: str | None = None
     inputPortState: dict[str, PortState]
     outputPortState: dict[str, PortState]
 

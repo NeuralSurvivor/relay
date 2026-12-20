@@ -21,6 +21,6 @@ class Edge(BaseModel):
 class Workflow(BaseModel):
     id: str
     name: str
-    description: str = ""
-    nodes: list[Node]
+    description: str
+    nodes: dict[str, Node] = Field(default_factory=dict)
     edges: list[Edge] = Field(default_factory=list)

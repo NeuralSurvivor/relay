@@ -1,13 +1,19 @@
 import json
 import operator
+import string
 import urllib.request
 from typing import Any
+from urllib.error import HTTPError
+from urllib.parse import urlparse
 
 from relay.models.nodeDefination import NodeDefination, Port
 
 
 def _start(inputs: dict) -> dict:
-    return {"data": inputs.get("data", {})}
+    # Every key of the start data becomes an output port value, and the whole
+    # payload is also exposed on the declared "data" port.
+    data = inputs.get("data") or {}
+    return {**data, "data": data}
 
 
 def _constant(inputs: dict) -> dict:
@@ -60,8 +66,21 @@ def _concat(inputs: dict) -> dict:
     return {"result": sep.join(str(inputs[k]) for k in ("a", "b"))}
 
 
+class _SafeFormatter(string.Formatter):
+    """str.format without attribute/index access (blocks ``{x.__class__}`` tricks)."""
+
+    def get_field(self, field_name, args, kwargs):
+        if "." in field_name or "[" in field_name:
+            raise ValueError(f"Attribute/index access not allowed in template: {field_name!r}")
+        return super().get_field(field_name, args, kwargs)
+
+
+_FORMATTER = _SafeFormatter()
+
+
 def _template(inputs: dict) -> dict:
-    return {"result": inputs["template"].format(**(inputs.get("variables") or {}))}
+    variables = inputs.get("variables") or {}
+    return {"result": _FORMATTER.vformat(inputs["template"], (), variables)}
 
 
 def _text_transform(inputs: dict) -> dict:
@@ -90,7 +109,10 @@ def _get_value(inputs: dict) -> dict:
     current: Any = inputs["data"]
     for part in str(inputs["path"]).split("."):
         if isinstance(current, list):
-            current = current[int(part)]
+            try:
+                current = current[int(part)]
+            except (ValueError, IndexError):
+                current = None
         elif isinstance(current, dict):
             current = current.get(part)
         else:
@@ -104,7 +126,22 @@ def _length(inputs: dict) -> dict:
     return {"length": len(inputs["value"])}
 
 
+_ALLOWED_SCHEMES = {"http", "https"}
+
+
+def _parse_body(raw: bytes) -> Any:
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
 def _http_request(inputs: dict) -> dict:
+    url = inputs["url"]
+    if urlparse(url).scheme.lower() not in _ALLOWED_SCHEMES:
+        raise ValueError(f"Only http/https URLs are allowed, got: {url!r}")
+
     body = inputs.get("body")
     data = json.dumps(body).encode() if body is not None else None
     headers = dict(inputs.get("headers") or {})
@@ -112,18 +149,17 @@ def _http_request(inputs: dict) -> dict:
         headers.setdefault("Content-Type", "application/json")
 
     req = urllib.request.Request(
-        inputs["url"],
+        url,
         data=data,
         headers=headers,
         method=inputs.get("method", "GET").upper(),
     )
-    with urllib.request.urlopen(req, timeout=inputs.get("timeout", 30)) as resp:
-        text = resp.read().decode("utf-8")
-        try:
-            parsed: Any = json.loads(text)
-        except json.JSONDecodeError:
-            parsed = text
-        return {"status": resp.status, "body": parsed}
+    try:
+        with urllib.request.urlopen(req, timeout=inputs.get("timeout", 30)) as resp:
+            return {"status": resp.status, "body": _parse_body(resp.read())}
+    except HTTPError as err:
+        # Non-2xx is a valid response the workflow can branch on, not a crash.
+        return {"status": err.code, "body": _parse_body(err.read())}
 
 
 def _log(inputs: dict) -> dict:
@@ -135,7 +171,7 @@ BUILTIN_NODES: list[NodeDefination] = [
     NodeDefination(
         type="start",
         input_ports=[
-            Port(name="data", type="any"),
+            Port(name="data", type="dict"),
             Port(name="params", type="list", required=True, default_value=[]),
         ],
         output_ports=[Port(name="data", type="any")],
