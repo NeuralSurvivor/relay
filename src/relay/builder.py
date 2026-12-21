@@ -4,6 +4,7 @@ from uuid import uuid4
 from relay.managers import NodeManager
 from relay.models.workflow import Edge, Node, Workflow
 from relay.nodes import NODE_REGISTRY
+from relay.utils import parse_value
 
 
 class Builder:
@@ -44,7 +45,7 @@ class Builder:
 
         return []
 
-    def add_param(self, node_id: str, param: str, value):
+    def add_param(self, node_id: str, param: str, value: str):
         node = self.workflow.nodes.get(node_id)
         if node is None:
             return [f"Node {node_id} does not exist"]
@@ -53,11 +54,15 @@ class Builder:
         if node.type == "start" and param == "data":
             return ["The start node's data is supplied when the workflow runs"]
 
-        valid, code = NodeManager(NODE_REGISTRY[node.type]).is_valid_param(param, value)
-        if not valid:
-            if code == 1:
-                return [f"Node {node_id} has no input port {param}"]
-            return [f"Invalid value for port {param}: {value!r}"]
+        port = next(
+            (p for p in NODE_REGISTRY[node.type].input_ports if p.name == param), None
+        )
+        if port is None:
+            return [f"Node {node_id} has no input port {param}"]
+        try:
+            value = parse_value(value, port.type)
+        except ValueError as exc:
+            return [f"Invalid value for port {param}: {exc}"]
 
         if node.type == "start" and param == "params":
             if not isinstance(value, list) or not all(
@@ -68,7 +73,7 @@ class Builder:
             if errors:
                 return errors
 
-        node.config[param] = copy.deepcopy(value)
+        node.config[param] = value
         return []
 
     def remove_param(self, node_id: str, param: str):

@@ -1,2 +1,5 @@
+from relay.cli import CLI
+
+
 def main() -> None:
-    print("Hello from relay!")
+    CLI()
