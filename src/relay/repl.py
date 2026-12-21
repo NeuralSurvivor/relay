@@ -4,6 +4,7 @@ import json
 import re
 
 from relay.builder import Builder
+from relay.graph import draw
 from relay.nodes import NODE_REGISTRY
 from relay.runner import parse_inputs, run_workflow
 from relay.store import WorkflowStore
@@ -18,6 +19,7 @@ HELP = """\
   connect <id.port> <id.port>   connect an output to an input
   disconnect <id.port> <id.port>
   show                          print the workflow
+  graph                         draw the workflow with its ports
   validate                      check the workflow
   run [json]                    try it, e.g. run {"x": 2}
   help                          show this help
@@ -62,6 +64,8 @@ class BuildShell:
                 self._types(args)
             case "show":
                 self._show()
+            case "graph":
+                print(draw(self.workflow))
             case "validate":
                 print("\n".join(verify(self.workflow)) or "Workflow is valid")
             case "run":

@@ -39,6 +39,7 @@ where each successful change is saved immediately.
 | `connect <id.port> <id.port>` | Connect an output to an input |
 | `disconnect <id.port> <id.port>` | Remove a connection |
 | `show` | Print nodes and edges |
+| `graph` | Draw the workflow with its ports |
 | `validate` | List problems |
 | `run [json]` | Try the workflow |
 | `help`, `exit` | Help, leave |
@@ -97,6 +98,7 @@ On an `any` port, use `"5"` to store the text 5 instead of the number.
       cli.py       argument parsing
       repl.py      the build loop
       runner.py    validate, run and print
+      graph.py     terminal drawing
       store.py     save and load workflows
       db.py        DuckDB connection and schema
       builder.py   graph editing
