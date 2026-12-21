@@ -118,15 +118,6 @@ class NodeManager:
                 return True
         return False
 
-    def create_node(self, node_id: str, name: str | None = None):
-        if name is None:
-            name = node_id
-        config = {}
-        for port in self.nodeDefination.input_ports:
-            if port.default_value is not None:
-                config[port.name] = copy.deepcopy(port.default_value)
-        return Node(id=node_id, name=name, type=self.nodeDefination.type, config=config)
-
     def run(self, workflowState: WorkflowState, in_edges: list[Edge], config: dict):
         node_input = self._get_inputs(workflowState, in_edges, config)
         self._check_required(node_input)
