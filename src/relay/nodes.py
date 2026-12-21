@@ -71,7 +71,9 @@ class _SafeFormatter(string.Formatter):
 
     def get_field(self, field_name, args, kwargs):
         if "." in field_name or "[" in field_name:
-            raise ValueError(f"Attribute/index access not allowed in template: {field_name!r}")
+            raise ValueError(
+                f"Attribute/index access not allowed in template: {field_name!r}"
+            )
         return super().get_field(field_name, args, kwargs)
 
 

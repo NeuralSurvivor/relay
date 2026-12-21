@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from relay.constant import NodeStatus
 from relay.models.nodeDefination import NodeDefination
-from relay.models.workflow import Edge, Node, Workflow
+from relay.models.workflow import Edge, Workflow
 from relay.models.workflowState import NodeState, PortState, WorkflowState
 from relay.nodes import BUILTIN_NODES
 
@@ -181,7 +181,9 @@ class WorkflowManager:
         for edge in self.workflow.edges:
             for nid in (edge.source_node, edge.target_node):
                 if nid not in nodes:
-                    raise ValueError(f"Edge {edge.id!r} references unknown node {nid!r}")
+                    raise ValueError(
+                        f"Edge {edge.id!r} references unknown node {nid!r}"
+                    )
             src = nodes[edge.source_node]
             tgt = nodes[edge.target_node]
             if src.type == "start":
