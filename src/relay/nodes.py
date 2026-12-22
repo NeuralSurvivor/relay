@@ -6,7 +6,9 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlparse
 
-from relay.models.nodeDefination import NodeDefination, Port
+from relay.llm import run_llm
+from relay.models.node_definition import NodeDefinition, Port
+from relay.rag import run_embed, run_retrieve
 
 
 def _start(inputs: dict) -> dict:
@@ -25,6 +27,14 @@ def _branch(inputs: dict) -> dict:
     if inputs.get("condition"):
         return {"true": value, "false": None}
     return {"true": None, "false": value}
+
+
+def _merge(inputs: dict) -> dict:
+    # Rejoins branches: only the taken side supplies a value. "a" wins if both do.
+    for name in ("a", "b"):
+        if name in inputs:
+            return {"value": inputs[name]}
+    raise ValueError("merge needs a value on a or b")
 
 
 _COMPARE_OPS = {
@@ -169,8 +179,8 @@ def _log(inputs: dict) -> dict:
     return {"value": inputs.get("value")}
 
 
-BUILTIN_NODES: list[NodeDefination] = [
-    NodeDefination(
+BUILTIN_NODES: list[NodeDefinition] = [
+    NodeDefinition(
         type="start",
         input_ports=[
             Port(name="data", type="dict"),
@@ -179,13 +189,13 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="data", type="any")],
         fn=_start,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="constant",
         input_ports=[Port(name="value", type="any", required=True)],
         output_ports=[Port(name="value", type="any")],
         fn=_constant,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="branch",
         input_ports=[
             Port(name="condition", type="boolean", required=True),
@@ -194,7 +204,13 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="true", type="any"), Port(name="false", type="any")],
         fn=_branch,
     ),
-    NodeDefination(
+    NodeDefinition(
+        type="merge",
+        input_ports=[Port(name="a", type="any"), Port(name="b", type="any")],
+        output_ports=[Port(name="value", type="any")],
+        fn=_merge,
+    ),
+    NodeDefinition(
         type="compare",
         input_ports=[
             Port(name="a", type="any", required=True),
@@ -204,7 +220,7 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="result", type="boolean")],
         fn=_compare,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="math",
         input_ports=[
             Port(name="a", type="number", required=True),
@@ -214,7 +230,7 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="result", type="number")],
         fn=_math,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="concat",
         input_ports=[
             Port(name="a", type="string", required=True),
@@ -224,7 +240,7 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="result", type="string")],
         fn=_concat,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="template",
         input_ports=[
             Port(name="template", type="string", required=True),
@@ -233,7 +249,7 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="result", type="string")],
         fn=_template,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="text_transform",
         input_ports=[
             Port(name="text", type="string", required=True),
@@ -242,13 +258,13 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="result", type="string")],
         fn=_text_transform,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="json_parse",
         input_ports=[Port(name="text", type="string", required=True)],
         output_ports=[Port(name="data", type="any")],
         fn=_json_parse,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="json_stringify",
         input_ports=[
             Port(name="data", type="any", required=True),
@@ -257,7 +273,7 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="text", type="string")],
         fn=_json_stringify,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="get_value",
         input_ports=[
             Port(name="data", type="any", required=True),
@@ -267,13 +283,13 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="value", type="any")],
         fn=_get_value,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="length",
         input_ports=[Port(name="value", type="any", required=True)],
         output_ports=[Port(name="length", type="number")],
         fn=_length,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="http_request",
         input_ports=[
             Port(name="url", type="string", required=True),
@@ -288,7 +304,7 @@ BUILTIN_NODES: list[NodeDefination] = [
         ],
         fn=_http_request,
     ),
-    NodeDefination(
+    NodeDefinition(
         type="log",
         input_ports=[
             Port(name="value", type="any"),
@@ -297,6 +313,61 @@ BUILTIN_NODES: list[NodeDefination] = [
         output_ports=[Port(name="value", type="any")],
         fn=_log,
     ),
+    NodeDefinition(
+        type="llm",
+        input_ports=[
+            Port(name="prompt", type="string", required=True),
+            Port(name="model", type="string"),
+            Port(name="system", type="string"),
+            Port(name="schema", type="object"),
+            Port(name="temperature", type="number", default_value=0),
+            Port(name="max_retries", type="number", default_value=2),
+            Port(name="timeout", type="number", default_value=120),
+        ],
+        output_ports=[
+            Port(name="text", type="string"),
+            Port(name="data", type="any"),
+            Port(name="prompt_tokens", type="number"),
+            Port(name="completion_tokens", type="number"),
+            Port(name="latency_ms", type="number"),
+            Port(name="attempts", type="number"),
+        ],
+        fn=run_llm,
+    ),
+    NodeDefinition(
+        type="embed",
+        input_ports=[
+            Port(name="text", type="any"),
+            Port(name="path", type="string"),
+            Port(name="model", type="string"),
+            Port(name="collection", type="string", default_value="default"),
+            Port(name="source", type="string"),
+            Port(name="max_tokens", type="number", default_value=256),
+            Port(name="timeout", type="number", default_value=120),
+        ],
+        output_ports=[
+            Port(name="collection", type="string"),
+            Port(name="count", type="number"),
+            Port(name="latency_ms", type="number"),
+        ],
+        fn=run_embed,
+    ),
+    NodeDefinition(
+        type="retrieve",
+        input_ports=[
+            Port(name="query", type="string", required=True),
+            Port(name="model", type="string"),
+            Port(name="collection", type="string", default_value="default"),
+            Port(name="top_k", type="number", default_value=3),
+            Port(name="timeout", type="number", default_value=120),
+        ],
+        output_ports=[
+            Port(name="context", type="string"),
+            Port(name="matches", type="list"),
+            Port(name="latency_ms", type="number"),
+        ],
+        fn=run_retrieve,
+    ),
 ]
 
-NODE_REGISTRY: dict[str, NodeDefination] = {n.type: n for n in BUILTIN_NODES}
+NODE_REGISTRY: dict[str, NodeDefinition] = {n.type: n for n in BUILTIN_NODES}

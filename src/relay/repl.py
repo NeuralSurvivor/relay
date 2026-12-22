@@ -8,7 +8,7 @@ from relay.graph import draw
 from relay.nodes import NODE_REGISTRY
 from relay.runner import parse_inputs, run_workflow
 from relay.store import WorkflowStore
-from relay.utils import verify
+from relay.validation import verify
 
 HELP = """\
   types [type]                  list node types, or the ports of one type

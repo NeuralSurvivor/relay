@@ -1,15 +1,17 @@
 [project]
 name = "relay"
 version = "0.1.0"
-description = "Add your description here"
+description = "A node-based workflow engine with a command line builder."
 readme = "README.md"
 authors = [
     { name = "NeuralSurvivor", email = "arvindji0201@gmail.com" }
 ]
 requires-python = ">=3.13"
 dependencies = [
+    "docling>=2.159.1",
     "duckdb>=2.0.1",
     "graphtty>=0.1.8",
+    "jsonschema>=4.26.0",
     "platformdirs>=4.16.0",
     "pydantic>=2.14.4",
 ]

@@ -1,10 +1,10 @@
 import copy
 from uuid import uuid4
 
-from relay.managers import NodeManager
 from relay.models.workflow import Edge, Node, Workflow
 from relay.nodes import NODE_REGISTRY
 from relay.utils import parse_value
+from relay.validation import cycle_error, edge_errors
 
 
 class Builder:
@@ -103,48 +103,21 @@ class Builder:
     def add_edge(
         self, source_id: str, source_port: str, target_id: str, target_port: str
     ):
-        nodes = self.workflow.nodes
-        errors = [
-            f"Node {node_id} does not exist"
-            for node_id in (source_id, target_id)
-            if node_id not in nodes
-        ]
-        if errors:
-            return errors
-
-        if source_port not in self._output_ports(nodes[source_id]):
-            errors.append(f"Node {source_id} has no output port {source_port}")
-
-        target = nodes[target_id]
-        if target.type == "start":
-            errors.append("The start node cannot have incoming edges")
-        elif target.type not in NODE_REGISTRY or not NodeManager(
-            NODE_REGISTRY[target.type]
-        ).is_valid_port(target_port):
-            errors.append(f"Node {target_id} has no input port {target_port}")
-        if any(
-            e.target_node == target_id and e.target_port == target_port
-            for e in self.workflow.edges
-        ):
-            errors.append(
-                f"Input port {target_port} of {target_id} is already connected"
-            )
-
-        if self._has_path(target_id, source_id):
-            errors.append(f"Edge {source_id} -> {target_id} would create a cycle")
-
-        if errors:
-            return errors
-
-        self.workflow.edges.append(
-            Edge(
-                id=uuid4().hex,
-                source_node=source_id,
-                source_port=source_port,
-                target_node=target_id,
-                target_port=target_port,
-            )
+        edge = Edge(
+            id=uuid4().hex,
+            source_node=source_id,
+            source_port=source_port,
+            target_node=target_id,
+            target_port=target_port,
         )
+        errors = edge_errors(self.workflow, edge, self.workflow.edges)
+        if errors:
+            return errors
+
+        self.workflow.edges.append(edge)
+        if cycle_error(self.workflow):
+            self.workflow.edges.pop()
+            return [f"Edge {source_id} -> {target_id} would create a cycle"]
         return []
 
     def remove_edge(
@@ -161,14 +134,6 @@ class Builder:
         self.workflow.edges[:] = remaining
         return []
 
-    def _output_ports(self, node: Node) -> set[str]:
-        if node.type not in NODE_REGISTRY:
-            return set()
-        ports = {p.name for p in NODE_REGISTRY[node.type].output_ports}
-        if node.type == "start":
-            ports.update(node.config.get("params") or [])
-        return ports
-
     def _check_start_ports(self, node_id: str, params: list):
         available = {"data", *params}
         return [
@@ -177,17 +142,3 @@ class Builder:
             for e in self.workflow.edges
             if e.source_node == node_id and e.source_port not in available
         ]
-
-    def _has_path(self, start_id: str, end_id: str) -> bool:
-        stack, seen = [start_id], set()
-        while stack:
-            current = stack.pop()
-            if current == end_id:
-                return True
-            if current in seen:
-                continue
-            seen.add(current)
-            stack.extend(
-                e.target_node for e in self.workflow.edges if e.source_node == current
-            )
-        return False

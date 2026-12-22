@@ -5,7 +5,8 @@ import json
 from relay.constant import NodeStatus
 from relay.managers import WorkflowManager
 from relay.models.workflow import Workflow
-from relay.utils import parse_value, verify
+from relay.utils import parse_value
+from relay.validation import verify
 
 
 def run_workflow(workflow: Workflow, inputs: dict) -> bool:
@@ -28,6 +29,8 @@ def run_workflow(workflow: Workflow, inputs: dict) -> bool:
     ok = True
     for node_id, node in state.nodeState.items():
         print(f"{node_id} [{node.type}]: {node.status.value}")
+        if node.skip_reason:
+            print(f"    reason: {node.skip_reason}")
         if node.status == NodeStatus.FAILED:
             ok = False
             print(f"    error: {node.error}")

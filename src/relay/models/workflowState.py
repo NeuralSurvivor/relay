@@ -16,6 +16,7 @@ class NodeState(BaseModel):
     type: str
     status: NodeStatus = NodeStatus.PENDING
     error: str | None = None
+    skip_reason: str | None = None
     inputPortState: dict[str, PortState]
     outputPortState: dict[str, PortState]
 

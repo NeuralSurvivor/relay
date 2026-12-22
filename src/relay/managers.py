@@ -1,37 +1,14 @@
 import copy
-from collections import deque
+from graphlib import TopologicalSorter
 from uuid import uuid4
 
 from relay.constant import NodeStatus
-from relay.models.nodeDefination import NodeDefination
+from relay.models.node_definition import NodeDefinition
 from relay.models.workflow import Edge, Workflow
 from relay.models.workflowState import NodeState, PortState, WorkflowState
 from relay.nodes import BUILTIN_NODES
-
-
-def _to_number(value):
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, (int, float)):
-        return value
-    if isinstance(value, str):
-        text = value.strip()
-        try:
-            return int(text)
-        except ValueError:
-            return float(text)
-    raise TypeError(f"Cannot convert {type(value).__name__} to number")
-
-
-def _to_bool(value):
-    if isinstance(value, str):
-        text = value.strip().lower()
-        if text in {"true", "1", "yes", "y"}:
-            return True
-        if text in {"false", "0", "no", "n", ""}:
-            return False
-        raise ValueError(f"Cannot convert {value!r} to boolean")
-    return bool(value)
+from relay.utils import _to_bool, _to_number
+from relay.validation import dependencies, verify
 
 
 class NodeManager:
@@ -51,18 +28,19 @@ class NodeManager:
         "bool": _to_bool,
     }
 
-    def __init__(self, nodeDefination: NodeDefination):
-        self.nodeDefination = nodeDefination
+    def __init__(self, node_definition: NodeDefinition):
+        self.node_definition = node_definition
 
     def _get_inputs(
         self, workflowState: WorkflowState, in_edges: list[Edge], config: dict
     ):
         node_input = copy.deepcopy(config)
         # Fill in port defaults for anything the node config does not set.
-        for port in self.nodeDefination.input_ports:
+        for port in self.node_definition.input_ports:
             if port.name not in node_input and port.default_value is not None:
                 node_input[port.name] = copy.deepcopy(port.default_value)
-        # Values coming from upstream nodes override static config.
+        # Values coming from upstream nodes override static config. An edge on a
+        # branch that was not taken is left out, so config or default applies.
         for edge in in_edges:
             source = workflowState.nodeState[edge.source_node]
             node_input[edge.target_port] = source.outputPortState[
@@ -73,14 +51,14 @@ class NodeManager:
     def _check_required(self, node_input: dict):
         missing = [
             port.name
-            for port in self.nodeDefination.input_ports
+            for port in self.node_definition.input_ports
             if port.required and port.name not in node_input
         ]
         if missing:
             raise ValueError(f"Missing required input(s): {', '.join(missing)}")
 
     def _cast(self, node_input: dict):
-        for port in self.nodeDefination.input_ports:
+        for port in self.node_definition.input_ports:
             k = port.name
             type_ = port.type
             if k not in node_input or node_input[k] is None or type_ == "any":
@@ -95,45 +73,22 @@ class NodeManager:
                 ) from exc
         return node_input
 
-    def is_valid_param(self, input_port: str, value):
-        for port in self.nodeDefination.input_ports:
-            if port.name == input_port:
-                type_ = port.type
-                if type_ == "any":
-                    return True, 0
-                try:
-                    self._cast_fn[type_](value)
-                    return True, 0
-                except Exception:
-                    return False, 2
-        return False, 1
-
-    def is_valid_port(self, port_name: str, output_ports: bool = False):
-        if output_ports:
-            ports = self.nodeDefination.output_ports
-        else:
-            ports = self.nodeDefination.input_ports
-        for port in ports:
-            if port_name == port.name:
-                return True
-        return False
-
     def run(self, workflowState: WorkflowState, in_edges: list[Edge], config: dict):
         node_input = self._get_inputs(workflowState, in_edges, config)
         self._check_required(node_input)
         node_input = self._cast(node_input)
-        node_output = self.nodeDefination.fn(node_input)
+        node_output = self.node_definition.fn(node_input)
         if not isinstance(node_output, dict):
             raise TypeError(
-                f"Node type {self.nodeDefination.type!r} must return a dict, "
+                f"Node type {self.node_definition.type!r} must return a dict, "
                 f"got {type(node_output).__name__}"
             )
         return node_input, node_output
 
     def get_ports(self):
         return {
-            "input": self.nodeDefination.input_ports,
-            "output": self.nodeDefination.output_ports,
+            "input": self.node_definition.input_ports,
+            "output": self.node_definition.output_ports,
         }
 
 
@@ -144,80 +99,21 @@ class WorkflowManager:
 
     def _set_node_managers(self):
         self.node_managers = {
-            nodeDef.type: NodeManager(nodeDef) for nodeDef in BUILTIN_NODES
+            d.type: NodeManager(d) for d in BUILTIN_NODES
         }
 
-    # ------------------------------------------------------------------ graph
-
     def _start_node_id(self) -> str:
-        ids = [nid for nid, n in self.workflow.nodes.items() if n.type == "start"]
-        if len(ids) != 1:
-            raise ValueError(
-                f"Workflow must contain exactly one 'start' node, found {len(ids)}"
-            )
-        return ids[0]
+        return next(
+            nid for nid, n in self.workflow.nodes.items() if n.type == "start"
+        )
 
-    def _build_graph(self):
-        """Return (dependency, dependents): node -> upstream ids / downstream ids."""
-        dependency = {nid: [] for nid in self.workflow.nodes}
-        dependents = {nid: [] for nid in self.workflow.nodes}
-        for edge in self.workflow.edges:
-            u, v = edge.source_node, edge.target_node
-            if u not in dependency[v]:
-                dependency[v].append(u)
-                dependents[u].append(v)
-        return dependency, dependents
+    # ------------------------------------------------------------- validation
 
     def validate(self):
-        """Raise ValueError if the workflow is structurally invalid."""
-        nodes = self.workflow.nodes
-        for key, node in nodes.items():
-            if key != node.id:
-                raise ValueError(f"Node key {key!r} does not match node id {node.id!r}")
-            if node.type not in self.node_managers:
-                raise ValueError(f"Node {key!r} has unknown type {node.type!r}")
-        self._start_node_id()
-
-        for edge in self.workflow.edges:
-            for nid in (edge.source_node, edge.target_node):
-                if nid not in nodes:
-                    raise ValueError(
-                        f"Edge {edge.id!r} references unknown node {nid!r}"
-                    )
-            src = nodes[edge.source_node]
-            tgt = nodes[edge.target_node]
-            if src.type == "start":
-                valid_outputs = {"data", *(src.config.get("params") or [])}
-                src_ok = edge.source_port in valid_outputs
-            else:
-                src_ok = self.node_managers[src.type].is_valid_port(
-                    edge.source_port, output_ports=True
-                )
-            if not src_ok:
-                raise ValueError(
-                    f"Edge {edge.id!r}: node {src.id!r} has no output port "
-                    f"{edge.source_port!r}"
-                )
-            if not self.node_managers[tgt.type].is_valid_port(edge.target_port):
-                raise ValueError(
-                    f"Edge {edge.id!r}: node {tgt.id!r} has no input port "
-                    f"{edge.target_port!r}"
-                )
-
-        # Cycle detection (Kahn's algorithm).
-        dependency, dependents = self._build_graph()
-        indegree = {nid: len(deps) for nid, deps in dependency.items()}
-        queue = deque(nid for nid, d in indegree.items() if d == 0)
-        seen = 0
-        while queue:
-            nid = queue.popleft()
-            seen += 1
-            for child in dependents[nid]:
-                indegree[child] -= 1
-                if indegree[child] == 0:
-                    queue.append(child)
-        if seen != len(nodes):
-            raise ValueError("Workflow contains a cycle")
+        """Raise ValueError if the workflow cannot run."""
+        errors = verify(self.workflow)
+        if errors:
+            raise ValueError("; ".join(errors))
 
     # -------------------------------------------------------------- execution
 
@@ -229,15 +125,34 @@ class WorkflowManager:
             else:
                 ports[k] = PortState(id=k, type="any", value=v)
 
-    @staticmethod
-    def _skip_downstream(state: WorkflowState, dependents: dict, node_id: str):
-        queue = deque(dependents[node_id])
-        while queue:
-            nid = queue.popleft()
-            node_state = state.nodeState[nid]
-            if node_state.status == NodeStatus.PENDING:
-                node_state.status = NodeStatus.SKIPPED
-                queue.extend(dependents[nid])
+    def _is_live(self, state: WorkflowState, edge: Edge) -> bool:
+        """True if the edge carries a value in this run."""
+        source = state.nodeState[edge.source_node]
+        if source.status != NodeStatus.DONE:
+            return False
+        if source.type != "branch":
+            return True
+        taken = "true" if source.inputPortState["condition"].value else "false"
+        return edge.source_port == taken
+
+    def _should_skip(
+        self,
+        state: WorkflowState,
+        node_id: str,
+        in_edges: list[Edge],
+        live: list[Edge],
+        config: dict,
+    ) -> bool:
+        """Skip a node that no path reached, or that lacks a required input."""
+        if not in_edges:
+            return False
+        if not live:
+            return True
+        definition = self.node_managers[state.nodeState[node_id].type].node_definition
+        required = {p.name for p in definition.input_ports if p.required}
+        connected = {e.target_port for e in in_edges}
+        fed = {e.target_port for e in live} | set(config)
+        return bool((required & connected) - fed)
 
     def run(self, start_config: dict | None = None):
         self.validate()
@@ -250,56 +165,44 @@ class WorkflowManager:
             "data": dict(start_config or {}),
         }
 
-        workflow_state = self._create_workflowstate(configs)
-        dependency, dependents = self._build_graph()
+        state = self._create_workflowstate(configs)
+        graph = dependencies(self.workflow)
+        # Nodes that failed, or sit downstream of a failure.
+        blocked: set[str] = set()
 
-        while True:
-            ready_nodes = [
-                nid
-                for nid in self.workflow.nodes
-                if workflow_state.nodeState[nid].status == NodeStatus.PENDING
-                and all(
-                    workflow_state.nodeState[dep].status == NodeStatus.DONE
-                    for dep in dependency[nid]
+        for node_id in TopologicalSorter(graph).static_order():
+            node = self.workflow.nodes[node_id]
+            node_state = state.nodeState[node_id]
+
+            # A failure always stops what depends on it, even at a join.
+            if graph[node_id] & blocked:
+                blocked.add(node_id)
+                node_state.status = NodeStatus.SKIPPED
+                node_state.skip_reason = "an upstream node failed"
+                continue
+
+            in_edges = [e for e in self.workflow.edges if e.target_node == node_id]
+            live = [e for e in in_edges if self._is_live(state, e)]
+            if self._should_skip(state, node_id, in_edges, live, configs[node_id]):
+                node_state.status = NodeStatus.SKIPPED
+                node_state.skip_reason = "a branch was not taken"
+                continue
+
+            node_state.status = NodeStatus.RUNNING
+            try:
+                input_data, output_data = self.node_managers[node.type].run(
+                    state, live, configs[node_id]
                 )
-            ]
-            if not ready_nodes:
-                break
+            except Exception as exc:
+                node_state.status = NodeStatus.FAILED
+                node_state.error = f"{type(exc).__name__}: {exc}"
+                blocked.add(node_id)
+                continue
 
-            for node_id in ready_nodes:
-                node_state = workflow_state.nodeState[node_id]
-                if node_state.status != NodeStatus.PENDING:
-                    continue  # skipped by a branch earlier in this batch
-
-                node = self.workflow.nodes[node_id]
-                in_edges = [e for e in self.workflow.edges if e.target_node == node_id]
-                node_state.status = NodeStatus.RUNNING
-                try:
-                    input_data, output_data = self.node_managers[node.type].run(
-                        workflow_state, in_edges, configs[node_id]
-                    )
-                except Exception as exc:
-                    node_state.status = NodeStatus.FAILED
-                    node_state.error = f"{type(exc).__name__}: {exc}"
-                    self._skip_downstream(workflow_state, dependents, node_id)
-                    continue
-
-                self._store(node_state.inputPortState, input_data)
-                self._store(node_state.outputPortState, output_data)
-                node_state.status = NodeStatus.DONE
-
-                if node.type == "branch":
-                    # Only the taken side keeps running; the other side is skipped.
-                    inactive = "false" if input_data.get("condition") else "true"
-                    for edge in self.workflow.edges:
-                        if edge.source_node == node_id and edge.source_port == inactive:
-                            target = workflow_state.nodeState[edge.target_node]
-                            if target.status == NodeStatus.PENDING:
-                                target.status = NodeStatus.SKIPPED
-                                self._skip_downstream(
-                                    workflow_state, dependents, edge.target_node
-                                )
-        return workflow_state
+            self._store(node_state.inputPortState, input_data)
+            self._store(node_state.outputPortState, output_data)
+            node_state.status = NodeStatus.DONE
+        return state
 
     def _create_workflowstate(self, configs: dict[str, dict]):
         run_id = uuid4().hex

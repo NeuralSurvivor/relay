@@ -78,17 +78,79 @@ On an `any` port, use `"5"` to store the text 5 instead of the number.
 
 ## Node types
 
-`start`, `constant`, `branch`, `compare`, `math`, `concat`, `template`,
+`start`, `constant`, `branch`, `merge`, `compare`, `math`, `concat`, `template`,
 `text_transform`, `json_parse`, `json_stringify`, `get_value`, `length`,
-`http_request`, `log`. Use `types <type>` for ports and defaults.
+`http_request`, `log`, `llm`, `embed`, `retrieve`. Use `types <type>` for ports and defaults.
+
+## LLM and RAG nodes
+
+These call an OpenAI-compatible API. The default is a local
+[Ollama](https://ollama.com) at `http://localhost:11434/v1`. For another
+provider set `RELAY_API_BASE` and `RELAY_API_KEY`.
+
+    ollama pull llama3.2
+    ollama pull nomic-embed-text
+    export RELAY_MODEL=llama3.2
+    export RELAY_EMBEDDING_MODEL=nomic-embed-text
+
+`llm` uses `RELAY_MODEL`; `embed` and `retrieve` use
+`RELAY_EMBEDDING_MODEL`. To override one node, `set <id> model <name>`.
+
+Index some text (`ingest`):
+
+    add docs embed
+    set docs source notes
+    set docs text Relay stores its workflows in DuckDB.
+
+Ask about it (`ask`):
+
+    set start params ["question"]
+    add find retrieve
+    add prompt concat
+    set prompt separator "\n\nQuestion: "
+    add answer llm
+    set answer system Answer using only the context given.
+    connect start.question find.query
+    connect find.context prompt.a
+    connect start.question prompt.b
+    connect prompt.result answer.prompt
+
+    uv run relay workflow run ask -p question="Where are workflows stored?"
+
+For structured output, set a JSON schema and read `answer.data`:
+
+    set answer schema {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+- `llm` retries connection errors, 429, 5xx and output that does not match the
+  schema, up to `max_retries` times. Token counts include every attempt that
+  got a reply. Each call prints tokens and latency.
+- `embed` takes either `text` or `path` (a file or URL). Docling reads it and
+  splits it along headings and paragraphs, up to about `max_tokens` per chunk.
+  Token counts are approximate, so lower `max_tokens` if your embedding model
+  rejects long input. PDFs and images make Docling download its own models the
+  first time.
+- Embedding again with the same `source` (by default the `path`) replaces that
+  source's chunks.
+- A workflow with a `path` can read any file you can, so only run workflows you
+  trust.
+
+To index a file: `set docs path ~/papers/attention.pdf`.
+
+- Use the same `model` for `embed` and `retrieve`. To embed and retrieve in one
+  workflow, connect `embed.collection` to `retrieve.collection` so they run in
+  order.
 
 ## Rules
 
 - Exactly one `start` node. Its `params` become output ports and its `data` port
   carries the whole input.
 - A connected value overrides a value set with `set`.
-- A failing node is `failed` and everything downstream is `skipped`.
-- A `branch` node runs only the side that matched.
+- A failing node is `failed` and everything downstream is `skipped`, including
+  joins.
+- A `branch` node runs only the side that matched. To rejoin the two sides,
+  connect them to the `a` and `b` ports of a `merge` node.
+- A node is `skipped` if no path reaches it, or if a required input comes from
+  the side not taken and has no `set` value.
 - `http_request` calls whatever http/https URL it is given, including local
   ones, so only run workflows you trust.
 
@@ -103,8 +165,13 @@ On an `any` port, use `"5"` to store the text 5 instead of the number.
       db.py        DuckDB connection and schema
       builder.py   graph editing
       managers.py  execution engine
+      validation.py  workflow structure checks
       nodes.py     built-in node types
-      utils.py     validation and value parsing
+      api.py       model API client
+      llm.py       llm node
+      documents.py document reading and chunking
+      rag.py       embed and retrieve nodes
+      utils.py     value parsing
 
 The database is `db.duck` in your user data directory for `Relay` (on Linux,
 `~/.local/share/Relay`).
